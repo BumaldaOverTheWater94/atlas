@@ -68,20 +68,19 @@ impl Answer {
             return piece.to_string();
         };
         buffer.push_str(piece);
-        let start = buffer.trim_start();
-        if "<reasoning>".starts_with(start) {
-            return String::new();
-        }
-        let text = if start.starts_with("<reasoning>") {
-            let Some((_, answer)) = start.split_once("</reasoning>") else {
+        // Runtime can send a separate block for each reasoning delta. Only
+        // switch to passthrough once the first answer text has arrived.
+        while let Some(block) = buffer.trim_start().strip_prefix("<reasoning>") {
+            let Some((_, rest)) = block.split_once("</reasoning>") else {
                 return String::new();
             };
-            answer.trim_start().to_owned()
-        } else {
-            std::mem::take(buffer)
-        };
-        self.prefix = None;
-        text
+            let consumed = buffer.len() - rest.trim_start().len();
+            buffer.drain(..consumed);
+        }
+        if "<reasoning>".starts_with(buffer.trim_start()) {
+            return String::new();
+        }
+        self.prefix.take().unwrap_or_default()
     }
 }
 
@@ -190,14 +189,14 @@ impl Stream {
                 .decode_frame(&mut self.pending)
                 .map_err(|e| e.to_string())?
             {
-                let field = |name: &str| {
-                    frame
-                        .headers()
-                        .iter()
-                        .find(|h| h.name().as_str() == name)
-                        .and_then(|h| h.value().as_string().ok())
-                        .map(|s| s.as_str())
-                        .unwrap_or_default()
+                let field = |name: &str| match frame
+                    .headers()
+                    .iter()
+                    .find(|h| h.name().as_str() == name)
+                    .and_then(|h| h.value().as_string().ok())
+                {
+                    Some(value) => value.as_str(),
+                    None => "",
                 };
                 let kind = field(":event-type");
                 let mut event: Value =

@@ -487,8 +487,10 @@ For image input on Chat Completions or Responses, try `us.openai.gpt-5.4` on Run
 A bare OpenAI model ID uses Chat Completions. Invoke uses Claude or Nova
 payloads. Other Runtime families default to Converse. Check the model card
 for tool and image support. Responses requests set `store=false`. For
-Runtime GPT-OSS the transport removes the leading reasoning block before
-display or memory extraction.
+Runtime GPT-OSS, Atlas removes consecutive leading `<reasoning>` blocks
+before displaying the answer or extracting memories. This also works when
+a streaming response splits a tag across events. Tags in the answer itself
+are preserved.
 
 The desktop receives incremental output by default. Set
 `ATLAS_BEDROCK_STREAM=0` to use regular API calls that deliver the complete

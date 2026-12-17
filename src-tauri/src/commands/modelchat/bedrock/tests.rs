@@ -111,14 +111,36 @@ fn runtime_reasoning_tags_cross_stream_boundaries() {
         .unwrap();
     let mut stream = reply::Stream::new(&wire);
     let mut result = Vec::new();
-    for piece in ["<rea", "soning>fixture</reas", "oning>answer"] {
+    for piece in [
+        "<rea",
+        "soning>fixture</reas",
+        "oning>",
+        " \n<rea",
+        "soning>second fixture</reasoning>answer",
+        " continues",
+    ] {
         let e = json!({"choices":[{"delta":{"content":piece}}]});
         result.extend(stream.feed(format!("data: {e}\n\n").as_bytes()).unwrap());
     }
     stream.feed(b"data: [DONE]\n\n").unwrap();
     result.extend(stream.end().unwrap());
     let body = String::from_utf8(result).unwrap();
-    assert!(body.contains("answer") && !body.contains("fixture"));
+    assert!(body.contains("answer") && body.contains(" continues"));
+    assert!(!body.contains("fixture") && !body.contains("reasoning>"));
+}
+
+#[test]
+fn runtime_completion_removes_only_leading_reasoning_blocks() {
+    let wire = Endpoint::parse(RUNTIME)
+        .unwrap()
+        .prepare(json!({"model":"chat/openai.gpt-oss-20b-1:0"}))
+        .unwrap();
+    let answer = "Use the <reasoning> tag in the example.";
+    let content = format!("<reasoning>first</reasoning><reasoning>second</reasoning> {answer}");
+    let raw = json!({"choices":[{"message":{"content":content}}]});
+    let output = reply::completion(&wire, raw.to_string().as_bytes()).unwrap();
+    let v: Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(v["choices"][0]["message"]["content"], answer);
 }
 use super::{model, route};
 use futures::StreamExt;
