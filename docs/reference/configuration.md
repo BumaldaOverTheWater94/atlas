@@ -465,11 +465,19 @@ your shell's AWS configuration.
   IAM secrets stay outside the key editor. A Bedrock API key takes
   precedence until you remove it.
 
-Choose a model with access in your region. The picker offers examples for all
-eight Bedrock APIs. Runtime uses the suffixes below. On Mantle, start the
-model field with `mantle/` for automatic routing or `mantle-openai/` for `/openai/v1`.
-Messages has its own fixed path. Atlas removes the routing prefixes and sends
-the remaining ID, preserving any slashes in an inference profile ARN.
+Choose a model with access in your region. Model Chat and the memory
+summarizer offer examples for all eight Bedrock APIs. To use a different
+model, paste its ID or inference profile ARN into the Bedrock search box
+and select **Use** followed by the full ID. Searching alone leaves your
+selection unchanged. Chat remembers the selection across sessions. Memory
+stores it with the project's summarizer preference. Chat telemetry labels
+custom selections as `custom`.
+
+Use `converse/` followed by your full application inference profile ARN for
+an opaque profile. Atlas preserves the entire ARN and escapes it once in
+the request path. Invoke requires an identifiable Claude or Nova model.
+Atlas checks the route locally. Your first send verifies model access and
+may incur charges.
 
 | Service | API | Model field |
 | --- | --- | --- |
@@ -482,7 +490,11 @@ the remaining ID, preserving any slashes in an inference profile ARN.
 | Mantle | Responses | `mantle/responses/openai.gpt-oss-20b` |
 | Mantle | Messages | `mantle/messages/anthropic.claude-haiku-4-5` |
 
-For image input on Chat Completions or Responses, try `us.openai.gpt-5.4` on Runtime or `openai.gpt-5.4` on Mantle. Keep the API prefix in the model field. Mantle automatically uses `/openai/v1` for hosted GPT-5 and GPT-6 models. GPT-OSS uses `/v1` on Mantle and accepts text only.
+For image input on Chat Completions or Responses, try `us.openai.gpt-5.4`
+on Runtime or `openai.gpt-5.4` on Mantle. Keep the API prefix. Both
+`mantle/` and `mantle-openai/` use `/openai/v1` for hosted GPT-5 and GPT-6
+and `/v1` for GPT-OSS. Messages has its own fixed path. GPT-OSS accepts
+text only. For GPT-OSS Responses, select Mantle.
 
 A bare OpenAI model ID uses Chat Completions. Invoke uses Claude or Nova
 payloads. Other Runtime families default to Converse. Check the model card
@@ -490,7 +502,17 @@ for tool and image support. Responses requests set `store=false`. For
 Runtime GPT-OSS, Atlas removes consecutive leading `<reasoning>` blocks
 before displaying the answer or extracting memories. This also works when
 a streaming response splits a tag across events. Tags in the answer itself
-are preserved.
+are preserved. A token limit, incomplete private block, filtered generation
+or truncated stream reports an error. This lets the summarizer use the raw
+handoff and keeps failed extraction passes eligible for retry.
+
+The desktop uses text replies. The transport checks tool IDs, arguments
+and stop reasons before returning a batch. Tool continuation keeps signed
+blocks and opaque reasoning items in the same model instance, outside the
+visible chat transcript. Responses preserves inline tool images on models
+that accept them. Responses limits below 16 tokens and blank Converse
+tool results are rejected locally. Reported prompt totals include separate
+Bedrock cache reads and writes.
 
 The desktop receives incremental output by default. Set
 `ATLAS_BEDROCK_STREAM=0` to use regular API calls that deliver the complete

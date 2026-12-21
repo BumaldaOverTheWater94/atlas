@@ -363,7 +363,7 @@ pub async fn modelchat_stream(
                     "model_chat_sent",
                     serde_json::json!({
                         "provider": &provider,
-                        "model": &model,
+                        "model": telemetry_model(&provider, &model),
                         "input_tokens": input_tokens,
                         "output_tokens": output_tokens,
                     }),
@@ -385,6 +385,32 @@ pub async fn modelchat_stream(
             }
         }
     }
+}
+
+// A custom Bedrock choice may contain a private profile name or account ARN.
+fn telemetry_model<'a>(provider: &str, model: &'a str) -> &'a str {
+    if provider == "bedrock" && !fallback_models(provider).contains(&model) {
+        "custom"
+    } else {
+        model
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn bedrock_telemetry_omits_custom_profile_identifiers() {
+    assert_eq!(
+        telemetry_model(
+            "bedrock",
+            "converse/arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/example"
+        ),
+        "custom"
+    );
+    assert_eq!(
+        telemetry_model("bedrock", "openai.gpt-oss-20b-1:0"),
+        "openai.gpt-oss-20b-1:0"
+    );
+    assert_eq!(telemetry_model("openai", "other"), "other");
 }
 
 /// Model Chat, memory summaries and extraction share provider selection.

@@ -1,12 +1,13 @@
 //! Keep Rig's normal chat history and tools. Convert requests and replies at
 //! the HTTP boundary, before authentication and before Rig parses the stream.
+mod replay;
 mod reply;
 mod request;
 mod sign;
+mod stream_parts;
 mod transport;
 
 use super::byok;
-use futures::StreamExt;
 use rig_core::http_client::{
     self, BoxedStream, Bytes, Error, HttpClientExt, LazyBody, MultipartForm, Request, Response,
     StreamingResponse,
@@ -60,12 +61,14 @@ pub(super) async fn model(
         base,
         key,
         stream,
+        history: replay::History::default(),
     };
     Ok(config.connect(transport).chat(id).into())
 }
 
 #[derive(Clone)]
 struct BedrockTransport {
+    history: replay::History,
     client: reqwest::Client,
     base: String,
     key: Option<String>,
@@ -81,7 +84,7 @@ impl BedrockTransport {
         &self,
         request: Request<Bytes>,
         stream: bool,
-    ) -> http_client::Result<reqwest::Response> {
+    ) -> http_client::Result<(reqwest::Response, request::Request)> {
         if request.uri().to_string() != format!("{}/chat/completions", self.base) {
             return Err(failure("Unexpected Bedrock destination"));
         }
@@ -92,9 +95,15 @@ impl BedrockTransport {
                 fields.remove("stream_options");
             }
         }
-        transport::post(&self.client, &self.base, self.key.as_deref(), chat)
-            .await
-            .map_err(failure)
+        transport::post(
+            &self.client,
+            &self.base,
+            self.key.as_deref(),
+            chat,
+            &self.history,
+        )
+        .await
+        .map_err(failure)
     }
 }
 
@@ -106,9 +115,14 @@ impl HttpClientExt for BedrockTransport {
         let this = self.clone();
         let request = request.map(Into::into);
         async move {
-            let response = this.send_chat(request, false).await?;
-            let body: LazyBody<U> =
-                Box::pin(async move { response.bytes().await.map(U::from).map_err(failure) });
+            let (response, wire) = this.send_chat(request, false).await?;
+            let body: LazyBody<U> = Box::pin(async move {
+                let bytes = response.bytes().await.map_err(failure)?;
+                reply::completion(&wire, &bytes)
+                    .map(Bytes::from)
+                    .map(U::from)
+                    .map_err(failure)
+            });
             Ok(Response::new(body))
         }
     }
@@ -124,13 +138,15 @@ impl HttpClientExt for BedrockTransport {
         &self,
         request: Request<T>,
     ) -> http_client::Result<StreamingResponse> {
-        let response = self.send_chat(request.map(Into::into), self.stream).await?;
-        let stream: BoxedStream = if self.stream {
-            Box::pin(response.bytes_stream().map(|b| b.map_err(failure)))
+        let (response, wire) = self.send_chat(request.map(Into::into), self.stream).await?;
+        let stream: BoxedStream = if wire.stream {
+            transport::streaming(response, &wire)
         } else {
             // Model Chat always consumes a stream. Fold a non-streaming API
             // reply into one completed delta with its token counts.
-            let value: Value = response.json().await.map_err(failure)?;
+            let bytes = response.bytes().await.map_err(failure)?;
+            let body = reply::completion(&wire, &bytes).map_err(failure)?;
+            let value: Value = serde_json::from_slice(&body).map_err(failure)?;
             let choice = value
                 .pointer("/choices/0")
                 .ok_or_else(|| failure("Missing Bedrock reply"))?;
@@ -152,5 +168,7 @@ impl HttpClientExt for BedrockTransport {
     }
 }
 
+#[cfg(test)]
+mod regressions;
 #[cfg(test)]
 mod tests;

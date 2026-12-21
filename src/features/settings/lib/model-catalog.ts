@@ -11,6 +11,26 @@
 // model id chosen for one provider can never leak into a request to another
 // (e.g. an Anthropic id sent to Google's endpoint).
 
+/** A search is only committed by picking the explicit custom row. Rust
+ * validates the selected operation again before looking up AWS credentials. */
+export function customBedrockModel(provider: string, query: string): string | null {
+  const id = query.trim();
+  if (provider !== "bedrock" || !/^[a-zA-Z0-9:._/-]+$/.test(id)) return null;
+  const mantle = /^mantle(?:-openai)?\//.test(id);
+  const route = id.replace(/^mantle(?:-openai)?\//, "");
+  const model = route.replace(/^(?:invoke|converse|chat|messages|responses)\//, "");
+  if (!model || model.split("/").some((s) => !s || s === "." || s === "..")) return null;
+  if (mantle && /^(?:invoke|converse)\//.test(route)) return null;
+  const family = model
+    .replace(/^arn:[^/]+:(?:inference-profile|foundation-model)\//, "")
+    .replace(/^(?:us|eu|apac|global|jp|au|ca)\./, "");
+  if (!mantle && route.startsWith("responses/") && family.startsWith("openai.gpt-oss-"))
+    return null;
+  if (route.startsWith("invoke/") && !/^(?:anthropic\.claude-|amazon\.nova-)/.test(family))
+    return null;
+  return id;
+}
+
 /** Best-first preferred coding models per provider. Also the offline fallback. */
 const PREFERRED: Record<string, string[]> = {
   bedrock: [

@@ -5,18 +5,21 @@ use serde_json::Value;
 
 use super::{reply, request::Endpoint};
 
-/// Sign the serialized body immediately before each send.
-pub(super) async fn post(
+/// Prepare the exact request handed to reqwest after model selection.
+pub(super) async fn build(
     http: &Client,
     base: &str,
     key: Option<&str>,
     chat: Value,
-) -> Result<Response> {
+    history: &super::replay::History,
+) -> Result<(reqwest::Request, super::request::Request)> {
     let endpoint =
         Endpoint::parse(base).ok_or_else(|| anyhow!("Expected a regional Bedrock address"))?;
-    let wire = endpoint.prepare(chat).map_err(anyhow::Error::msg)?;
+    let wire = endpoint
+        .prepare_with(chat, history)
+        .map_err(anyhow::Error::msg)?;
     let body = wire.body.to_string();
-    let response = {
+    let request = {
         let headers = endpoint
             .headers(wire.api, &wire.url, Some(&body), key)
             .await
@@ -25,8 +28,20 @@ pub(super) async fn post(
         for (name, value) in headers {
             request = request.header(name, value);
         }
-        request.body(body).send().await?
+        request.body(body).build()?
     };
+    Ok((request, wire))
+}
+
+pub(super) async fn post(
+    http: &Client,
+    base: &str,
+    key: Option<&str>,
+    chat: Value,
+    history: &super::replay::History,
+) -> Result<(Response, super::request::Request)> {
+    let (request, wire) = build(http, base, key, chat, history).await?;
+    let response = http.execute(request).await?;
     if !response.status().is_success() {
         let status = response.status();
         bail!(
@@ -34,15 +49,13 @@ pub(super) async fn post(
             response.text().await?.chars().take(500).collect::<String>()
         );
     }
-    if !wire.stream {
-        let json =
-            reply::completion(&wire, &response.bytes().await?).map_err(anyhow::Error::msg)?;
-        return Ok(http::Response::builder()
-            .header("content-type", "application/json")
-            .body(json)?
-            .into());
-    }
-    let initial = (response.bytes_stream(), Some(reply::Stream::new(&wire)));
+    Ok((response, wire))
+}
+
+// Feed the translated bytes straight to Rig so a decoder error retains its
+// message instead of being wrapped as a generic reqwest body error.
+pub(super) fn streaming(response: Response, wire: &super::request::Request) -> super::BoxedStream {
+    let initial = (response.bytes_stream(), Some(reply::Stream::new(wire)));
     let events = futures::stream::try_unfold(initial, |(mut source, state)| async move {
         let Some(mut decoder) = state else {
             return Ok::<_, anyhow::Error>(None);
@@ -56,8 +69,5 @@ pub(super) async fn post(
         let end = decoder.end().map_err(anyhow::Error::msg)?;
         Ok(Some((end, (source, None))))
     });
-    Ok(http::Response::builder()
-        .header("content-type", "text/event-stream")
-        .body(reqwest::Body::wrap_stream(events))?
-        .into())
+    Box::pin(events.map(|item| item.map(super::Bytes::from).map_err(super::failure)))
 }

@@ -122,7 +122,11 @@ fn runtime_reasoning_tags_cross_stream_boundaries() {
         let e = json!({"choices":[{"delta":{"content":piece}}]});
         result.extend(stream.feed(format!("data: {e}\n\n").as_bytes()).unwrap());
     }
-    stream.feed(b"data: [DONE]\n\n").unwrap();
+    stream
+        .feed(
+            b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+        )
+        .unwrap();
     result.extend(stream.end().unwrap());
     let body = String::from_utf8(result).unwrap();
     assert!(body.contains("answer") && body.contains(" continues"));
@@ -137,7 +141,7 @@ fn runtime_completion_removes_only_leading_reasoning_blocks() {
         .unwrap();
     let answer = "Use the <reasoning> tag in the example.";
     let content = format!("<reasoning>first</reasoning><reasoning>second</reasoning> {answer}");
-    let raw = json!({"choices":[{"message":{"content":content}}]});
+    let raw = json!({"choices":[{"message":{"content":content},"finish_reason":"stop"}]});
     let output = reply::completion(&wire, raw.to_string().as_bytes()).unwrap();
     let v: Value = serde_json::from_slice(&output).unwrap();
     assert_eq!(v["choices"][0]["message"]["content"], answer);
